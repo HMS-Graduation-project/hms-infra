@@ -79,6 +79,17 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    # Mark "healthy" only once NestJS is actually listening and the
+    # /api/health route responds. Use 127.0.0.1 (not localhost) because the
+    # app binds to 0.0.0.0 (IPv4) and `localhost` resolves to ::1 (IPv6) in
+    # the container, which would refuse the connection. start_period is long
+    # enough to cover `prisma db push` + seed + the dev-mode TS compile.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${BACKEND_PORT:-3000}/api/health >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     networks:
       - hms-network
 
@@ -113,6 +124,14 @@ services:
       - "${FRONTEND_PORT:-5173}"
     depends_on:
       - backend
+    # Vite dev server has a cold-start ("optimizing dependencies") window
+    # during which it isn't serving yet; gate nginx on this becoming healthy.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${FRONTEND_PORT:-5173}/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
     networks:
       - hms-network
 
@@ -127,9 +146,13 @@ services:
       BACKEND_PORT: ${BACKEND_PORT:-3000}
     ports:
       - "${NGINX_PORT:-80}:80"
+    # The core fix for intermittent 502s: do not start accepting traffic
+    # until BOTH upstreams are actually ready (not merely "container started").
     depends_on:
-      - frontend
-      - backend
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     networks:
       - hms-network
 
